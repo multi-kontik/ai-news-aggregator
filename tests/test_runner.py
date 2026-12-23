@@ -104,6 +104,21 @@ def test_a_failing_unit_does_not_block_the_others(test_session_local):
 
     assert result.count == 2
     assert [(e.source, e.error) for e in result.errors] == [("ingest:openai:broken", "feed down")]
+    assert result.attempted == 3 and not result.failed_entirely
+
+
+def test_ingestion_fails_entirely_when_every_unit_fails():
+    source = FakeSource(feeds={"a": RuntimeError("down"), "b": RuntimeError("down")})
+
+    result = run_ingestion(sources=[source])
+
+    assert result.attempted == 2 and result.failed_entirely
+
+
+def test_a_stage_with_nothing_to_do_has_not_failed():
+    result = run_ingestion(sources=[FakeSource()])
+
+    assert result.attempted == 0 and not result.failed_entirely
 
 
 def test_ingestion_passes_the_since_cutoff_derived_from_hours():
@@ -198,8 +213,23 @@ def test_a_failed_summary_or_save_does_not_stop_the_rest(mocker, test_session_lo
         "digest:openai:https://example.com/model-error",
         "digest:openai:https://example.com/save-error",
     ]
+    assert result.attempted == 3 and not result.failed_entirely
     with test_session_local() as session:
         assert list(session.scalars(select(Digest.url))) == ["https://example.com/ok"]
+
+
+def test_digest_fails_entirely_when_every_summary_fails(mocker, test_session_local):
+    for slug in ("a", "b"):
+        _store(test_session_local, url=f"https://example.com/{slug}")
+
+    def summarize(**kwargs):
+        raise RuntimeError("401 invalid api key")
+
+    _mock_agent(mocker, summarize)
+
+    result = process_digest(sources=[FakeSource()])
+
+    assert result.count == 0 and result.attempted == 2 and result.failed_entirely
 
 
 def test_digest_progress_is_logged_per_source(mocker, test_session_local, caplog):

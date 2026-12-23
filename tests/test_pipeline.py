@@ -23,10 +23,10 @@ def stages(mocker):
         calls=calls,
         create_tables=stage("create_tables", []),
         run_ingestion=stage("run_ingestion", StageResult(
-            count=3, errors=[StageError(source="ingest:openai:feed", error="feed down")],
+            count=3, errors=[StageError(source="ingest:openai:feed", error="feed down")], attempted=4,
         )),
-        run_enrichment=stage("run_enrichment", StageResult(count=3, errors=[])),
-        process_digest=stage("process_digest", StageResult(count=3, errors=[])),
+        run_enrichment=stage("run_enrichment", StageResult(count=3, errors=[], attempted=3)),
+        process_digest=stage("process_digest", StageResult(count=3, errors=[], attempted=3)),
         run_email_digest=stage("run_email_digest", EmailDigestResult(email=None, stories=[], message_id=None)),
     )
     return mocks
@@ -72,3 +72,43 @@ def test_cli_run_reports_per_item_errors_but_succeeds(stages):
     assert result.exit_code == 0
     assert "ingest:openai:feed: feed down" in result.output
     assert "No new stories" in result.output
+
+
+def _every_unit_failed(stage: str, attempted: int = 2) -> StageResult:
+    errors = [StageError(source=f"{stage}:openai:{i}", error="down") for i in range(attempted)]
+    return StageResult(count=0, errors=errors, attempted=attempted)
+
+
+def test_cli_run_exits_non_zero_when_every_ingestion_unit_fails(stages):
+    stages.run_ingestion.side_effect = lambda *a, **k: _every_unit_failed("ingest")
+    stages.process_digest.side_effect = lambda *a, **k: StageResult(count=0, errors=[])
+
+    result = CliRunner().invoke(app, ["run", "--dry-run"])
+
+    assert result.exit_code == 1
+    assert "ingest:openai:0: down" in result.output
+
+
+def test_cli_run_exits_non_zero_when_every_summary_fails(stages):
+    stages.process_digest.side_effect = lambda *a, **k: _every_unit_failed("digest")
+
+    result = CliRunner().invoke(app, ["run", "--dry-run"])
+
+    assert result.exit_code == 1
+    assert "digest:openai:0: down" in result.output
+
+
+def test_cli_run_succeeds_when_every_enrichment_fails(stages):
+    stages.run_enrichment.side_effect = lambda *a, **k: _every_unit_failed("enrich")
+
+    result = CliRunner().invoke(app, ["run", "--dry-run"])
+
+    assert result.exit_code == 0
+
+
+def test_run_pipeline_lists_the_stages_that_failed_entirely(stages):
+    assert pipeline.run_pipeline().failed_stages == []
+
+    stages.run_ingestion.side_effect = lambda *a, **k: _every_unit_failed("ingest")
+    stages.process_digest.side_effect = lambda *a, **k: _every_unit_failed("digest")
+    assert pipeline.run_pipeline().failed_stages == ["ingestion", "digest"]

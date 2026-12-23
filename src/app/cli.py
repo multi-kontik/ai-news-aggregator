@@ -54,6 +54,9 @@ def run(
 
     _report_errors(result.errors)
     _report_email(result.email, preview)
+    if result.failed_stages:
+        logger.error("Every unit failed in: %s", ", ".join(result.failed_stages))
+        raise typer.Exit(1)
 
 
 @app.command("init-db")
