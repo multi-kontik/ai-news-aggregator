@@ -44,10 +44,19 @@ class StageError(BaseModel):
 
 
 class StageResult(BaseModel):
-    """What stages 1-3 report: how many items they handled (new rows, enriched, digested) and what failed."""
+    """What stages 1-3 report: how many items they handled (new rows, enriched, digested) and what failed.
+
+    `attempted` is how many units (feeds, channels) or items the stage tried.
+    """
 
     count: int
     errors: list[StageError]
+    attempted: int = 0
+
+    @property
+    def failed_entirely(self) -> bool:
+        """The stage had work to do and every unit of it failed, e.g. every feed is down or OpenAI rejects every call."""
+        return self.attempted > 0 and len(self.errors) >= self.attempted
 
 
 def _fail(errors: list[StageError], session: Session, label: str, error: Exception) -> None:
@@ -66,6 +75,7 @@ def run_ingestion(hours: int = 48, sources: Sequence[Source] = SOURCES) -> Stage
     """
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     new_rows = 0
+    attempted = 0
     errors: list[StageError] = []
 
     with SessionLocal() as session:
@@ -73,6 +83,7 @@ def run_ingestion(hours: int = 48, sources: Sequence[Source] = SOURCES) -> Stage
             repo = Repository(session, source.model, source.unique_field)
             with source:
                 for unit in source.units():
+                    attempted += 1
                     label = f"ingest:{source.key}:{unit}"
                     try:
                         items = source.fetch(unit, since)
@@ -84,7 +95,7 @@ def run_ingestion(hours: int = 48, sources: Sequence[Source] = SOURCES) -> Stage
                         _fail(errors, session, label, e)
 
     logger.info("Ingestion: finished, %d new row(s), %d error(s)", new_rows, len(errors))
-    return StageResult(count=new_rows, errors=errors)
+    return StageResult(count=new_rows, errors=errors, attempted=attempted)
 
 
 def run_enrichment(sources: Sequence[Source] = SOURCES) -> StageResult:
@@ -94,6 +105,7 @@ def run_enrichment(sources: Sequence[Source] = SOURCES) -> StageResult:
     retried next run. `count` is the items enriched.
     """
     enriched = 0
+    attempted = 0
     errors: list[StageError] = []
 
     with SessionLocal() as session:
@@ -102,6 +114,7 @@ def run_enrichment(sources: Sequence[Source] = SOURCES) -> StageResult:
             if not pending:
                 continue
             logger.info("Enrichment: %d %s item(s) to enrich", len(pending), source.key)
+            attempted += len(pending)
             with source:
                 for row in pending:
                     label = f"enrich:{source.key}:{getattr(row, source.unique_field)}"
@@ -113,7 +126,7 @@ def run_enrichment(sources: Sequence[Source] = SOURCES) -> StageResult:
                         _fail(errors, session, label, e)
 
     logger.info("Enrichment: finished, %d item(s) enriched, %d error(s)", enriched, len(errors))
-    return StageResult(count=enriched, errors=errors)
+    return StageResult(count=enriched, errors=errors, attempted=attempted)
 
 
 def process_digest(sources: Sequence[Source] = SOURCES) -> StageResult:
@@ -158,7 +171,7 @@ def process_digest(sources: Sequence[Source] = SOURCES) -> StageResult:
                 _fail(errors, session, label, e)
 
     logger.info("Digest: finished, %d created, %d error(s)", created, len(errors))
-    return StageResult(count=created, errors=errors)
+    return StageResult(count=created, errors=errors, attempted=len(work))
 
 
 class RankingResult(BaseModel):

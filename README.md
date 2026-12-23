@@ -27,9 +27,10 @@ All three agents use the OpenAI Responses API with structured outputs, through
   it's logged and retried on the next run.
 - **Progress is saved as it goes.** Each item is committed when it's done, so an
   interrupted run keeps what it finished.
-- **A whole-stage failure is flagged.** If a stage fails entirely, for example
-  because the database is down, the command exits with an error so a scheduler
-  can flag it.
+- **A whole-stage failure is flagged.** `ai-news run` exits with an error, so a
+  scheduler can flag it, when the database is down, when every feed and channel
+  fails, or when every summary fails (for example, OpenAI rejects every call).
+  If only some items fail, the run still succeeds.
 
 ### Sources
 

@@ -49,6 +49,16 @@ class PipelineResult(BaseModel):
         """Per-item errors from every stage. These didn't stop the run, but are worth a look."""
         return [*self.ingestion.errors, *self.enrichment.errors, *self.digest.errors]
 
+    @property
+    def failed_stages(self) -> list[str]:
+        """Stages that had work to do and failed at all of it, so the run should be flagged as failed.
+
+        Enrichment isn't checked: without a proxy YouTube blocks every
+        transcript request, and summaries fall back to the description.
+        """
+        stages = {"ingestion": self.ingestion, "digest": self.digest}
+        return [name for name, stage in stages.items() if stage.failed_entirely]
+
 
 def check_config(*, send: bool) -> None:
     """Fail before doing any work if a setting the run needs is missing."""
@@ -74,8 +84,10 @@ def run_pipeline(
     """Run every stage in order and email the top `top_n` new stories.
 
     Per-item failures (one feed, transcript or summary) are collected in
-    `errors` and don't stop the run. A failure that affects a whole stage
-    (database down, OpenAI or Resend rejecting every call) raises.
+    `errors` and don't stop the run. If every feed and channel fails, or every
+    summary fails, the run carries on and the stage is listed in
+    `failed_stages`. Other failures that affect a whole stage (database down,
+    the ranking or email call failing, Resend rejecting the email) raise.
     """
     check_config(send=send)
     started = time.perf_counter()
